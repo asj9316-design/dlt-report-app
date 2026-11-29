@@ -1,9 +1,7 @@
 import 'dart:io';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -32,30 +30,22 @@ class DltReportApp extends StatelessWidget {
   }
 }
 
-// ==========================================
-// 1. 유틸리티 및 수학/파싱 엔진
-// ==========================================
 class ReportUtils {
-  /// 소수점 셋째 자리 버림 (예: 134.719 -> "134.71")
   static String truncate2(double value) {
-    // 부동소수점 오차 보정 후 버림
     double shifted = double.parse((value * 100).toStringAsFixed(6));
     double truncated = shifted.truncateToDouble() / 100.0;
     return truncated.toStringAsFixed(2);
   }
 
-  /// psi -> kgf/cm2 변환 (소수점 셋째 자리 버림)
   static String psiToKgf(double psi) {
     double kgf = psi * 0.070306957964;
     return truncate2(kgf);
   }
 
-  /// 문자열에서 double 안전 추출
   static double parseDouble(String text) {
     return double.tryParse(text.trim()) ?? 0.0;
   }
 
-  /// yy년 MM월 dd일 HH시 mm분 포맷 변환
   static String formatKoreanDateTime(DateTime dt) {
     String yy = (dt.year % 100).toString().padLeft(2, '0');
     String mm = dt.month.toString().padLeft(2, '0');
@@ -66,15 +56,14 @@ class ReportUtils {
   }
 }
 
-/// 작업일보 파싱 데이터 모델
 class DailyWorkItem {
-  final String manager;      // 보고담당자
-  final String company;      // 업체명 (예: 중원)
-  final String dltNo;        // DLT번호 (예: 223)
-  final String location;     // 위치 (예: CUB 1F X21 Y05)
-  final String process;      // 공정명 (예: PCW)
-  final List<String> detailLines; // 작업보고용 상세 라인명
-  final String summaryLine;  // 시작/종료/로그보고용 요약 라인명
+  final String manager;
+  final String company;
+  final String dltNo;
+  final String location;
+  final String process;
+  final List<String> detailLines;
+  final String summaryLine;
 
   DailyWorkItem({
     required this.manager,
@@ -88,61 +77,125 @@ class DailyWorkItem {
 }
 
 class DailyReportParser {
-  /// 작업일보 텍스트에서 담당자별 정보 추출
   static List<DailyWorkItem> parse(String rawText) {
     List<DailyWorkItem> items = [];
-    final lines = rawText.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final lines = rawText.split('\n').map((e) => e.trim()).toList();
 
-    for (String line in lines) {
-      // 구분자(|, /, 탭, 쉼표) 지원 및 키:값 형태 모두 유연하게 파싱
-      // 예1: 홍길동 | 중원 | 223 | CUB 1F X21 Y05 | PCW | PCW20-R-ID2B--2D-A, PCW20-R-ID2B-2C-A | PCW20'R-2D
-      // 예2: 담당자:홍길동 / 업체:중원(223) / 위치:CUB 1F X21 Y05 / 공정:PCW / 라인:PCW20'R-2D
-      if (line.contains('|') || line.contains('/')) {
-        String sep = line.contains('|') ? '|' : '/';
-        var parts = line.split(sep).map((e) => e.trim()).toList();
-        if (parts.length >= 6) {
-          String manager = parts[0].replaceAll(RegExp(r'^(담당자|보고자)\s*[:：]\s*'), '');
-          String compRaw = parts[1].replaceAll(RegExp(r'^(업체|업체명)\s*[:：]\s*'), '');
-          String dltNo = parts[2].replaceAll(RegExp(r'^(DLT|DLT번호)\s*[:：-]?\s*'), '');
-          
-          // 업체(223) 형태로 합쳐져 있는 경우 분리
-          final compMatch = RegExp(r'^(.+?)\((\d+)\)$').firstMatch(compRaw);
-          if (compMatch != null) {
-            compRaw = compMatch.group(1)!.trim();
-            if (dltNo.isEmpty) dltNo = compMatch.group(2)!.trim();
+    String currentCompany = '';
+    String currentProcess = '';
+    bool inFacilitySection = false;
+    List<String> currentBlock = [];
+
+    void processBlock(List<String> block) {
+      if (block.isEmpty) return;
+
+      String firstLine = block.first
+          .replaceAll('🔸️', '')
+          .replaceAll('🔸', '')
+          .trim();
+
+      String location = firstLine;
+      String dltNo = '';
+
+      final dltMatches = RegExp(r'\(([0-9]+[a-zA-Z]*)\)').allMatches(firstLine).toList();
+      if (dltMatches.isNotEmpty) {
+        final lastMatch = dltMatches.last;
+        dltNo = lastMatch.group(1) ?? '';
+        location = firstLine.substring(0, lastMatch.start).trim();
+      }
+
+      List<String> managers = [];
+      List<String> extractedLines = [];
+
+      for (int i = 1; i < block.length; i++) {
+        String subLine = block[i];
+        final personMatch = RegExp(r'(?:인원배치|테스트\s*예정)\s*\(([^)]+)\)').firstMatch(subLine);
+        if (personMatch != null) {
+          String rawNames = personMatch.group(1) ?? '';
+          managers.addAll(
+            rawNames
+                .split(RegExp(r'[,./\s]+'))
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty),
+          );
+        } else if (!subLine.startsWith('인원배치') &&
+            !subLine.startsWith('테스트') &&
+            !subLine.startsWith('에서 ') &&
+            !subLine.startsWith('CUB BSGS') &&
+            !subLine.startsWith('(차주')) {
+          String cleanedLine = subLine
+              .replaceAll(RegExp(r'\s*(자체\s*완/본\s*시작|자체\s*완|본\s*시작|완료|예정).*$'), '')
+              .trim();
+          if (cleanedLine.isNotEmpty) {
+            extractedLines.add(cleanedLine);
           }
-
-          String location = parts[3].replaceAll(RegExp(r'^(위치)\s*[:：]\s*'), '');
-          String process = parts[4].replaceAll(RegExp(r'^(공정|공정명)\s*[:：]\s*'), '');
-          List<String> detailLines = parts[5]
-              .replaceAll(RegExp(r'^(라인|라인명)\s*[:：]\s*'), '')
-              .split(',')
-              .map((e) => e.trim())
-              .where((e) => e.isNotEmpty)
-              .toList();
-          String summaryLine = parts.length >= 7
-              ? parts[6].trim()
-              : (detailLines.isNotEmpty ? detailLines.first : '');
-
-          items.add(DailyWorkItem(
-            manager: manager,
-            company: compRaw,
-            dltNo: dltNo,
-            location: location,
-            process: process,
-            detailLines: detailLines,
-            summaryLine: summaryLine,
-          ));
         }
       }
+
+      for (String mgr in managers) {
+        items.add(DailyWorkItem(
+          manager: mgr,
+          company: currentCompany,
+          dltNo: dltNo,
+          location: location,
+          process: currentProcess,
+          detailLines: extractedLines,
+          summaryLine: extractedLines.isNotEmpty ? extractedLines.first : '',
+        ));
+      }
     }
+
+    for (String line in lines) {
+      if (line.isEmpty) continue;
+
+      if (line.startsWith('■')) {
+        processBlock(currentBlock);
+        currentBlock = [];
+
+        String header = line.replaceFirst('■', '').trim();
+        header = header.replaceAll(RegExp(r'\(\d+대\).*$'), '').trim();
+
+        if (header.contains('작업 일보')) continue;
+
+        if (header == '설비') {
+          inFacilitySection = true;
+          currentProcess = '설비';
+          currentCompany = '';
+        } else {
+          inFacilitySection = false;
+          final parts = header.split(RegExp(r'\s+'));
+          if (parts.length >= 2) {
+            currentCompany = parts[0];
+            currentProcess = parts.sublist(1).join(' ');
+          } else {
+            currentCompany = header;
+            currentProcess = header;
+          }
+        }
+        continue;
+      }
+
+      if (inFacilitySection && !line.startsWith('🔸') && RegExp(r'^.+\(\d+대\)').hasMatch(line)) {
+        processBlock(currentBlock);
+        currentBlock = [];
+        currentCompany = line.replaceAll(RegExp(r'\(\d+대\).*$'), '').trim();
+        currentProcess = '설비';
+        continue;
+      }
+
+      if (line.startsWith('🔸')) {
+        processBlock(currentBlock);
+        currentBlock = [line];
+      } else if (currentBlock.isNotEmpty) {
+        currentBlock.add(line);
+      }
+    }
+
+    processBlock(currentBlock);
     return items;
   }
 }
 
-// ==========================================
-// 2. 로그데이터 행 모델
-// ==========================================
 class PressureLogRow {
   TextEditingController timeCtrl;
   TextEditingController pressureCtrl;
@@ -163,9 +216,6 @@ class TempLogRow {
         tempCtrl = TextEditingController(text: temp);
 }
 
-// ==========================================
-// 3. 메인 화면 및 상태 관리
-// ==========================================
 class ReportHomeScreen extends StatefulWidget {
   const ReportHomeScreen({super.key});
 
@@ -176,33 +226,26 @@ class ReportHomeScreen extends StatefulWidget {
 class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
 
-  // 지정 저장 폴더 경로
-  String? _saveFolderPath;
+  // 기본 내부저장소 지정 폴더 경로
+  String _saveFolderPath = '/storage/emulated/0/Documents/DLT_보고서';
 
-  // 작업일보 데이터 및 담당자 필터
   String _rawDailyReport = '';
   List<DailyWorkItem> _parsedWorkItems = [];
   final TextEditingController _managerSearchCtrl = TextEditingController();
   List<DailyWorkItem> _matchedItems = [];
   int _selectedMatchIndex = 0;
 
-  // 공통 연동 컨트롤러
   final TextEditingController _companyCtrl = TextEditingController(text: '중원');
   final TextEditingController _dltNoCtrl = TextEditingController(text: '223');
-  final TextEditingController _locationCtrl = TextEditingController(text: 'CUB 1F X21 Y05');
+  final TextEditingController _locationCtrl = TextEditingController(text: 'CUB 1F X19 Y05');
   final TextEditingController _processCtrl = TextEditingController(text: 'PCW');
   final TextEditingController _summaryLineCtrl = TextEditingController(text: "PCW20'R-2D");
 
-  // [탭 1] 작업보고 전용 컨트롤러
-  List<TextEditingController> _workDetailLineCtrls = [
-    TextEditingController(text: 'PCW20-R-ID2B--2D-A'),
-    TextEditingController(text: 'PCW20-R-ID2B-2C-A'),
-  ];
+  List<TextEditingController> _workDetailLineCtrls = [];
   final TextEditingController _workContentCtrl = TextEditingController(
     text: '중원 관리자 오늘 13:00 자체 Test 진행 요청. 관리자님 직접 통화 요망.',
   );
 
-  // [탭 2 & 3] 시작보고 & 종료보고 연동 컨트롤러
   final TextEditingController _testTypeCtrl = TextEditingController(text: '자체 1차 Test');
   final TextEditingController _startPsiCtrl = TextEditingController(text: '134.71');
   DateTime _startDate = DateTime.now();
@@ -210,11 +253,9 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
   final TextEditingController _startMinCtrl = TextEditingController(text: '40');
   final TextEditingController _durationMinCtrl = TextEditingController(text: '30');
 
-  // [탭 3] 종료보고 전용 컨트롤러
   final TextEditingController _endPsiCtrl = TextEditingController(text: '134.83');
   String _testResult = 'PASS';
 
-  // [탭 4] 로그데이터보고 전용 컨트롤러
   final TextEditingController _ptNoCtrl = TextEditingController(text: '05');
   final TextEditingController _priorLogPasteCtrl = TextEditingController();
   final TextEditingController _commentCtrl = TextEditingController(text: '안정화 중');
@@ -231,9 +272,9 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
+    _initDefaultLines(["PCW20'R-2D", "PCW20’R-2C", "PCW20’R-2F"]);
     _loadSavedPreferences();
 
-    // 실시간 UI 갱신 리스너 등록
     for (var ctrl in [
       _companyCtrl,
       _dltNoCtrl,
@@ -250,14 +291,121 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
       _ptNoCtrl,
       _commentCtrl,
     ]) {
-      ctrl.addListener(() => setState(() {}));
+      ctrl.addListener(() {
+        if (mounted) setState(() {});
+      });
     }
+  }
+
+  void _initDefaultLines(List<String> lines) {
+    for (var c in _workDetailLineCtrls) {
+      c.dispose();
+    }
+    _workDetailLineCtrls = lines.map((l) {
+      final c = TextEditingController(text: l);
+      c.addListener(() {
+        if (mounted) setState(() {});
+      });
+      return c;
+    }).toList();
+  }
+
+  void _addNewLineName(String newLine, {bool selectImmediately = true}) {
+    final trimmed = newLine.trim();
+    if (trimmed.isEmpty) return;
+
+    setState(() {
+      final exists = _workDetailLineCtrls.any((c) => c.text.trim() == trimmed);
+      if (!exists) {
+        if (_workDetailLineCtrls.length == 1 && _workDetailLineCtrls.first.text.trim().isEmpty) {
+          _workDetailLineCtrls.first.text = trimmed;
+        } else {
+          final c = TextEditingController(text: trimmed);
+          c.addListener(() {
+            if (mounted) setState(() {});
+          });
+          _workDetailLineCtrls.add(c);
+        }
+      }
+      if (selectImmediately) {
+        _summaryLineCtrl.text = trimmed;
+      }
+    });
+  }
+
+  void _removeLineName(String targetLine) {
+    setState(() {
+      for (int i = _workDetailLineCtrls.length - 1; i >= 0; i--) {
+        if (_workDetailLineCtrls[i].text.trim() == targetLine) {
+          _workDetailLineCtrls[i].dispose();
+          _workDetailLineCtrls.removeAt(i);
+        }
+      }
+      if (_workDetailLineCtrls.isEmpty) {
+        final emptyCtrl = TextEditingController();
+        emptyCtrl.addListener(() {
+          if (mounted) setState(() {});
+        });
+        _workDetailLineCtrls.add(emptyCtrl);
+      }
+      if (_summaryLineCtrl.text.trim() == targetLine) {
+        final remaining = _getAvailableLineCandidates();
+        _summaryLineCtrl.text = remaining.isNotEmpty ? remaining.first : '';
+      }
+    });
+  }
+
+  void _showAddLineDialog() {
+    final inputCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('새 라인명 추가', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        content: TextField(
+          controller: inputCtrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '라인명 입력',
+            hintText: "예: PCW20'R-2G",
+          ),
+          onSubmitted: (val) {
+            _addNewLineName(val, selectImmediately: true);
+            Navigator.of(ctx).pop();
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('취소'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              _addNewLineName(inputCtrl.text, selectImmediately: true);
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('추가 및 선택'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<String> _getAvailableLineCandidates() {
+    final candidates = <String>{};
+    for (var ctrl in _workDetailLineCtrls) {
+      final text = ctrl.text.trim();
+      if (text.isNotEmpty) {
+        candidates.add(text);
+      }
+    }
+    return candidates.toList();
   }
 
   Future<void> _loadSavedPreferences() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
-      _saveFolderPath = prefs.getString('save_folder_path');
+      _saveFolderPath = prefs.getString('save_folder_path') ?? '/storage/emulated/0/Documents/DLT_보고서';
       _rawDailyReport = prefs.getString('daily_report_raw') ?? '';
       if (_rawDailyReport.isNotEmpty) {
         _parsedWorkItems = DailyReportParser.parse(_rawDailyReport);
@@ -265,25 +413,72 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     });
   }
 
-  Future<void> _pickSaveFolder() async {
-    String? selectedDirectory = await FilePicker.platform.getDirectoryPath(
-      dialogTitle: '보고서를 저장할 내부저장소 폴더 선택',
+  /// 내부저장소 지정 폴더 설정 다이얼로그
+  void _openFolderConfigDialog() {
+    final folderCtrl = TextEditingController(text: _saveFolderPath);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('내부저장소 저장 폴더 지정', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '핸드폰 내 파일 앱에서 확인할 경로를 지정하세요.\n(폴더가 없으면 저장 시 자동 생성됩니다)',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: folderCtrl,
+              decoration: const InputDecoration(
+                labelText: '저장 폴더 경로',
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              children: [
+                ActionChip(
+                  label: const Text('Documents/DLT_보고서', style: TextStyle(fontSize: 11)),
+                  onPressed: () => folderCtrl.text = '/storage/emulated/0/Documents/DLT_보고서',
+                ),
+                ActionChip(
+                  label: const Text('Download/DLT_보고서', style: TextStyle(fontSize: 11)),
+                  onPressed: () => folderCtrl.text = '/storage/emulated/0/Download/DLT_보고서',
+                ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('취소'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final newPath = folderCtrl.text.trim();
+              if (newPath.isNotEmpty) {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString('save_folder_path', newPath);
+                if (!mounted) return;
+                setState(() => _saveFolderPath = newPath);
+              }
+              if (ctx.mounted) Navigator.of(ctx).pop();
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('저장 폴더 설정 완료: $_saveFolderPath')),
+                );
+              }
+            },
+            child: const Text('저장'),
+          ),
+        ],
+      ),
     );
-    if (selectedDirectory != null) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('save_folder_path', selectedDirectory);
-      setState(() {
-        _saveFolderPath = selectedDirectory;
-      });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('저장 폴더 지정 완료: $selectedDirectory')),
-        );
-      }
-    }
   }
 
-  /// 작업일보 등록 다이얼로그
   void _openDailyReportDialog() {
     final tempCtrl = TextEditingController(text: _rawDailyReport);
     showDialog(
@@ -297,15 +492,15 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                '형식: 담당자 | 업체 | DLT번호 | 위치 | 공정명 | 상세라인(쉼표구분) | 요약라인',
+                '카톡에 올라온 작업 일보 전문을 그대로 붙여넣으세요.',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
               const SizedBox(height: 8),
               TextField(
                 controller: tempCtrl,
-                maxLines: 8,
+                maxLines: 10,
                 decoration: const InputDecoration(
-                  hintText: "홍길동 | 중원 | 223 | CUB 1F X21 Y05 | PCW | PCW20-R-ID2B--2D-A, PCW20-R-ID2B-2C-A | PCW20'R-2D",
+                  hintText: "■ 우리테크놀로지 작업 일보 ■ ...",
                 ),
               ),
             ],
@@ -313,24 +508,28 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         ),
         actions: [
           TextButton(
-            onPressed: () {
-              tempCtrl.text =
-                  "홍길동 | 중원 | 223 | CUB 1F X21 Y05 | PCW | PCW20-R-ID2B--2D-A, PCW20-R-ID2B-2C-A | PCW20'R-2D\n"
-                  "김철수 | 한빛 | 105 | FAB 2F A03 B12 | CDA | CDA10-L-01A | CDA10'L-01";
-            },
-            child: const Text('샘플 넣기'),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('취소'),
           ),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('취소')),
           ElevatedButton(
             onPressed: () async {
+              final textValue = tempCtrl.text;
               final prefs = await SharedPreferences.getInstance();
-              await prefs.setString('daily_report_raw', tempCtrl.text);
+              await prefs.setString('daily_report_raw', textValue);
+              if (!mounted) return;
               setState(() {
-                _rawDailyReport = tempCtrl.text;
+                _rawDailyReport = textValue;
                 _parsedWorkItems = DailyReportParser.parse(_rawDailyReport);
               });
               _applyManagerFilter(_managerSearchCtrl.text);
-              if (mounted) Navigator.pop(ctx);
+              if (ctx.mounted) {
+                Navigator.of(ctx).pop();
+              }
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('작업일보 등록 완료 (인식된 담당자 배정: ${_parsedWorkItems.length}건)')),
+                );
+              }
             },
             child: const Text('저장 및 적용'),
           ),
@@ -339,7 +538,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     );
   }
 
-  /// 보고담당자 이름 검색 및 공통 필드 일괄 자동 입력
   void _applyManagerFilter(String name) {
     final query = name.trim();
     if (query.isEmpty) {
@@ -366,20 +564,10 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
       _processCtrl.text = item.process;
       _summaryLineCtrl.text = item.summaryLine;
 
-      for (var c in _workDetailLineCtrls) {
-        c.dispose();
-      }
-      _workDetailLineCtrls = item.detailLines.isNotEmpty
-          ? item.detailLines.map((l) => TextEditingController(text: l)).toList()
-          : [TextEditingController()];
+      _initDefaultLines(item.detailLines.isNotEmpty ? item.detailLines : ['']);
     });
   }
 
-  // ==========================================
-  // 4. 보고서 4종 원본 형태 불변 텍스트 생성기
-  // ==========================================
-
-  /// [양식 1] 작업보고 텍스트 생성
   String _buildWorkReportText() {
     final validLines = _workDetailLineCtrls
         .map((c) => c.text.trim())
@@ -392,7 +580,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     } else {
       lineBlock = '라인명 : ${validLines.first}';
       for (int i = 1; i < validLines.length; i++) {
-        // '라인명 : ' 길이에 맞춘 공백 정렬 (원본 이미지 형태 유지)
         lineBlock += '\n             ${validLines[i]}';
       }
     }
@@ -411,7 +598,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     return DateTime(_startDate.year, _startDate.month, _startDate.day, h, m);
   }
 
-  /// [양식 2] 시작보고 텍스트 생성
   String _buildStartReportText() {
     double startPsiRaw = ReportUtils.parseDouble(_startPsiCtrl.text);
     String startPsiStr = ReportUtils.truncate2(startPsiRaw);
@@ -437,7 +623,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         '검사 시간 : ${durStr}분';
   }
 
-  /// [양식 3] 종료보고 텍스트 생성
   String _buildEndReportText() {
     double startPsiVal = double.parse(ReportUtils.truncate2(ReportUtils.parseDouble(_startPsiCtrl.text)));
     double startKgfVal = double.parse(ReportUtils.psiToKgf(startPsiVal));
@@ -477,7 +662,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         '검사 시간 : ${durMin}분';
   }
 
-  /// [양식 4] 로그데이터보고 텍스트 생성
   String _buildLogReportText() {
     List<String> pLines = [];
     double? prevPressure;
@@ -537,7 +721,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         '${tLines.join('\n')}';
   }
 
-  /// 사전보고 로그 텍스트 파싱 및 다음 시간 입력란 자동 생성
   void _parsePriorLogText() {
     final text = _priorLogPasteCtrl.text.trim();
     if (text.isEmpty) return;
@@ -560,7 +743,8 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         final m = RegExp(r'PT(\w+)').firstMatch(line);
         if (m != null) _ptNoCtrl.text = m.group(1)!;
       } else if (line.startsWith('라인명')) {
-        _summaryLineCtrl.text = line.split(':').last.trim();
+        final parsedLine = line.split(':').last.trim();
+        _addNewLineName(parsedLine, selectImmediately: true);
       } else if (line == 'COMMENT') {
         inCommentSection = true;
         inTempSection = false;
@@ -570,13 +754,11 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
       } else if (inCommentSection) {
         commentLines.add(line);
       } else if (inTempSection) {
-        // 예: 13:00 16.0°C
         final m = RegExp(r'^(\d{1,2}:\d{2})\s+([0-9.-]+)').firstMatch(line);
         if (m != null) {
           loadedTemp.add(TempLogRow(time: m.group(1)!, temp: m.group(2)!));
         }
       } else {
-        // 압력 행 파싱: 13:05 134.71 (+0.02) 승압완료
         final m = RegExp(r'^(\d{1,2}:\d{2})\s+([0-9.]+)(?:\s*\([+-]?[0-9.]+\))?(?:\s+(.*))?$')
             .firstMatch(line);
         if (m != null) {
@@ -594,7 +776,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         _commentCtrl.text = commentLines.join('\n');
       }
       if (loadedPressure.isNotEmpty) {
-        // 다음 시간(+5분) 행 자동 추가
         String nextTime = _addMinutesToTimeStr(loadedPressure.last.timeCtrl.text, 5);
         loadedPressure.add(PressureLogRow(time: nextTime, pressure: ''));
         _pressureLogs = loadedPressure;
@@ -618,42 +799,37 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
   }
 
-  /// 지정 폴더에 저장 + 클립보드 자동 복사 실행
+  /// 지정 폴더에 자동 생성 및 저장 + 클립보드 자동 복사 실행
   Future<void> _saveAndCopyReport(String reportType, String content) async {
-    // 1. 클립보드 복사
     await Clipboard.setData(ClipboardData(text: content));
 
-    // 2. 지정 폴더에 .txt 파일 저장
-    String saveMsg = '클립보드에 복사되었습니다. (카톡에 바로 붙여넣기 가능)';
-    if (_saveFolderPath != null && _saveFolderPath!.isNotEmpty) {
-      try {
-        String datePrefix = DateFormat('yyMMdd_HHmm').format(DateTime.now());
-        String dlt = _dltNoCtrl.text.trim().isEmpty ? '000' : _dltNoCtrl.text.trim();
-        String fileName = '${datePrefix}_DLT${dlt}_$reportType.txt';
-        final file = File('$_saveFolderPath/$fileName');
-        await file.writeAsString(content);
-        saveMsg = '저장 및 클립보드 복사 완료!\n파일: $fileName';
-      } catch (e) {
-        saveMsg = '클립보드 복사 완료 (폴더 저장 오류: 권한을 확인하세요)';
+    String datePrefix = DateFormat('yyMMdd_HHmm').format(DateTime.now());
+    String dlt = _dltNoCtrl.text.trim().isEmpty ? '000' : _dltNoCtrl.text.trim();
+    String fileName = '${datePrefix}_DLT${dlt}_$reportType.txt';
+
+    String saveMsg = '클립보드 복사 완료!';
+    try {
+      final dir = Directory(_saveFolderPath);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
       }
-    } else {
-      saveMsg = '클립보드 복사 완료! (상단 폴더 아이콘으로 저장 폴더를 지정하세요)';
+      final file = File('${dir.path}/$fileName');
+      await file.writeAsString(content);
+      saveMsg = '저장 및 클립보드 복사 완료!\n위치: ${dir.path}/$fileName';
+    } catch (e) {
+      saveMsg = '클립보드 복사 완료! (폴더 저장 시 앱 설정에서 파일 접근 권한을 허용해 주세요)';
     }
 
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(saveMsg),
-          duration: const Duration(seconds: 3),
-          backgroundColor: const Color(0xFF1E3A8A),
-        ),
-      );
-    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(saveMsg),
+        duration: const Duration(seconds: 3),
+        backgroundColor: const Color(0xFF1E3A8A),
+      ),
+    );
   }
 
-  // ==========================================
-  // 5. UI 빌드 영역
-  // ==========================================
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -668,12 +844,9 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
             onPressed: _openDailyReportDialog,
           ),
           IconButton(
-            icon: Icon(
-              Icons.folder_open,
-              color: _saveFolderPath == null ? Colors.amberAccent : Colors.lightGreenAccent,
-            ),
-            tooltip: '저장 폴더 지정',
-            onPressed: _pickSaveFolder,
+            icon: const Icon(Icons.folder_open, color: Colors.lightGreenAccent),
+            tooltip: '저장 폴더 설정',
+            onPressed: _openFolderConfigDialog,
           ),
         ],
         bottom: TabBar(
@@ -691,7 +864,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
       ),
       body: Column(
         children: [
-          // 상단 고정: 작업일보 담당자 검색 및 공통 정보 연동 바
           _buildCommonHeaderPanel(),
           Expanded(
             child: TabBarView(
@@ -709,11 +881,76 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     );
   }
 
+  Widget _buildLineSelectorBar() {
+    final candidates = _getAvailableLineCandidates();
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(right: 6),
+            child: Text(
+              '라인 선택:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E3A8A)),
+            ),
+          ),
+          ...candidates.map((lineName) {
+            final isSelected = _summaryLineCtrl.text.trim() == lineName;
+            return Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: InputChip(
+                label: Text(
+                  lineName,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                    color: isSelected ? Colors.white : Colors.black87,
+                  ),
+                ),
+                selected: isSelected,
+                selectedColor: const Color(0xFF1E3A8A),
+                backgroundColor: Colors.white,
+                checkmarkColor: Colors.white,
+                deleteIcon: Icon(
+                  Icons.close,
+                  size: 15,
+                  color: isSelected ? Colors.white70 : Colors.grey.shade600,
+                ),
+                onDeleted: () => _removeLineName(lineName),
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onSelected: (selected) {
+                  setState(() {
+                    _summaryLineCtrl.text = lineName;
+                  });
+                },
+              ),
+            );
+          }),
+          ActionChip(
+            avatar: const Icon(Icons.add, size: 16, color: Color(0xFF1E3A8A)),
+            label: const Text(
+              '라인 추가',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E3A8A)),
+            ),
+            backgroundColor: Colors.blue.shade50,
+            side: const BorderSide(color: Color(0xFF1E3A8A), width: 0.8),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onPressed: _showAddLineDialog,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCommonHeaderPanel() {
     return Container(
       color: Colors.blueGrey.shade50,
       padding: const EdgeInsets.all(10),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
@@ -769,11 +1006,13 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
           const SizedBox(height: 6),
           Row(
             children: [
-              Expanded(flex: 3, child: _miniField('위치', _locationCtrl)),
+              Expanded(flex: 2, child: _miniField('위치', _locationCtrl)),
               const SizedBox(width: 6),
-              Expanded(flex: 2, child: _miniField('요약 라인명', _summaryLineCtrl)),
+              Expanded(flex: 2, child: _miniField('테스트 라인명(시작/종료/로그)', _summaryLineCtrl)),
             ],
           ),
+          const SizedBox(height: 6),
+          _buildLineSelectorBar(),
         ],
       ),
     );
@@ -792,7 +1031,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     );
   }
 
-  // [탭 1] 작업보고 UI
   Widget _buildWorkReportTab() {
     final preview = _buildWorkReportText();
     return SingleChildScrollView(
@@ -803,12 +1041,14 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('상세 라인명 (작업보고용)', style: TextStyle(fontWeight: FontWeight.bold)),
+              const Text('상세 라인명 (작업보고용 / 선택칩 연동)', style: TextStyle(fontWeight: FontWeight.bold)),
               TextButton.icon(
                 onPressed: () {
                   setState(() {
                     final c = TextEditingController();
-                    c.addListener(() => setState(() {}));
+                    c.addListener(() {
+                      if (mounted) setState(() {});
+                    });
                     _workDetailLineCtrls.add(c);
                   });
                 },
@@ -834,8 +1074,13 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
                       icon: const Icon(Icons.remove_circle_outline, color: Colors.red),
                       onPressed: () {
                         setState(() {
+                          final removedText = _workDetailLineCtrls[i].text.trim();
                           _workDetailLineCtrls[i].dispose();
                           _workDetailLineCtrls.removeAt(i);
+                          if (_summaryLineCtrl.text.trim() == removedText) {
+                            final remaining = _getAvailableLineCandidates();
+                            _summaryLineCtrl.text = remaining.isNotEmpty ? remaining.first : '';
+                          }
                         });
                       },
                     ),
@@ -856,7 +1101,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     );
   }
 
-  // [탭 2] 시작보고 UI
   Widget _buildStartReportTab() {
     final preview = _buildStartReportText();
     double psiVal = ReportUtils.parseDouble(_startPsiCtrl.text);
@@ -957,7 +1201,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     );
   }
 
-  // [탭 3] 종료보고 UI
   Widget _buildEndReportTab() {
     final preview = _buildEndReportText();
     double endPsiVal = ReportUtils.parseDouble(_endPsiCtrl.text);
@@ -1027,7 +1270,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     );
   }
 
-  // [탭 4] 로그데이터보고 UI
   Widget _buildLogReportTab() {
     final preview = _buildLogReportText();
     return SingleChildScrollView(
@@ -1035,7 +1277,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 사전보고 이어쓰기 영역
           ExpansionTile(
             title: const Text('사전보고 텍스트 이어쓰기 (클릭)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
             tilePadding: EdgeInsets.zero,
@@ -1188,7 +1429,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     );
   }
 
-  /// 공통: 카카오톡 미리보기 카드 및 [지정폴더 저장 + 클립보드 자동복사] 버튼
   Widget _buildPreviewAndCopyCard(String reportType, String content) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1199,7 +1439,7 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
           width: double.infinity,
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: const Color(0xFFFFE812), // 카카오톡 말풍선 컬러
+            color: const Color(0xFFFFE812),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: Colors.amber.shade700),
           ),

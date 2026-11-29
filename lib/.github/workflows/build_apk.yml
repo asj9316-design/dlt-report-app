@@ -1,23 +1,92 @@
 name: Build Android APK
+
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - name: 저장소 코드 체크아웃
+        uses: actions/checkout@v5
+
+      - name: Java 17 설정
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Flutter SDK 설치
+        uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-      - run: flutter create . --org com.woori.dltreport
-      - run: |
-          sed -i 's/<application/<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"\/><uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"\/><uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"\/><application/' android/app/src/main/AndroidManifest.xml
-      - run: flutter pub get
-      - run: flutter build apk --release
-      - uses: actions/upload-artifact@v4
+
+      - name: 안드로이드 프로젝트 구조 생성 및 코드 유지
+        run: |
+          cp lib/main.dart /tmp/main.dart.bak
+          flutter create . --org com.woori.dltreport
+          cp /tmp/main.dart.bak lib/main.dart
+          rm -rf test
+
+      - name: 권한 추가 및 compileSdk 36 강제 적용
+        run: |
+          python3 -c '
+          # 1. AndroidManifest.xml 권한 추가
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r") as f:
+              content = f.read()
+          perms = """    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+          """
+          content = content.replace("<application", perms + "    <application", 1)
+          with open(manifest_path, "w") as f:
+              f.write(content)
+
+          # 2. android/build.gradle.kts 또는 build.gradle에 모든 서브프로젝트 compileSdk 36 강제 적용
+          import os
+          kts_path = "android/build.gradle.kts"
+          groovy_path = "android/build.gradle"
+          if os.path.exists(kts_path):
+              with open(kts_path, "a") as f:
+                  f.write("""
+          subprojects {
+              afterEvaluate {
+                  if (plugins.hasPlugin("com.android.library") || plugins.hasPlugin("com.android.application")) {
+                      extensions.configure<com.android.build.gradle.BaseExtension> {
+                          compileSdkVersion(36)
+                      }
+                  }
+              }
+          }
+          """)
+          elif os.path.exists(groovy_path):
+              with open(groovy_path, "a") as f:
+                  f.write("""
+          subprojects {
+              afterEvaluate { project ->
+                  if (project.hasProperty("android")) {
+                      project.android {
+                          compileSdkVersion 36
+                      }
+                  }
+              }
+          }
+          """)
+          '
+
+      - name: 패키지 다운로드 및 APK 빌드
+        run: |
+          flutter pub get
+          flutter build apk --release --no-shrink
+
+      - name: 빌드된 APK 파일 업로드
+        uses: actions/upload-artifact@v5
         with:
           name: dlt-report-app-apk
           path: build/app/outputs/flutter-apk/app-release.apk

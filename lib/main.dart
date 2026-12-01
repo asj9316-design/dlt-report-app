@@ -1171,7 +1171,7 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
   }
 
   // ==========================================
-  // 보고서 4종 텍스트 생성기 (List.join 방식으로 줄바꿈 안전 처리)
+  // 보고서 4종 텍스트 생성기
   // ==========================================
 
   String _buildWorkReportText() {
@@ -1343,7 +1343,7 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     return out.join(nl);
   }
 
-  /// 사전보고 텍스트 붙여넣기 파싱 (다중 PT/라인/COMMENT 블록 지원)
+  /// 사전보고 텍스트 붙여넣기 파싱
   void _parsePriorLogText() {
     final text = _priorLogPasteCtrl.text.trim();
     if (text.isEmpty) return;
@@ -1536,3 +1536,446 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
                 _buildEndReportTab(),
                 _buildLogReportTab(),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLineSelectorBar() {
+    final candidates = _getAvailableLineCandidates();
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(right: 6),
+            child: Text(
+              '라인 선택:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E3A8A)),
+            ),
+          ),
+          ...candidates.map((lineName) {
+            final isSelected = _summaryLineCtrl.text.trim() == lineName;
+            return Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: InputChip(
+                label: Text(
+                  lineName,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                    color: isSelected ? Colors.white : Colors.black87,
+                  ),
+                ),
+                selected: isSelected,
+                selectedColor: const Color(0xFF1E3A8A),
+                backgroundColor: Colors.white,
+                checkmarkColor: Colors.white,
+                deleteIcon: Icon(
+                  Icons.close,
+                  size: 15,
+                  color: isSelected ? Colors.white70 : Colors.grey.shade600,
+                ),
+                onDeleted: () => _removeLineName(lineName),
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onSelected: (selected) {
+                  setState(() {
+                    _applySelectedLineToActiveTarget(lineName);
+                  });
+                },
+              ),
+            );
+          }),
+          ActionChip(
+            avatar: const Icon(Icons.add, size: 16, color: Color(0xFF1E3A8A)),
+            label: const Text(
+              '라인 추가',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E3A8A)),
+            ),
+            backgroundColor: Colors.blue.shade50,
+            side: const BorderSide(color: Color(0xFF1E3A8A), width: 0.8),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onPressed: _showAddLineDialog,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCommonHeaderPanel() {
+    return Container(
+      color: Colors.blueGrey.shade50,
+      padding: const EdgeInsets.all(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _managerSearchCtrl,
+                  onChanged: _applyManagerFilter,
+                  decoration: InputDecoration(
+                    labelText: '보고담당자 이름 입력 (자동연동)',
+                    prefixIcon: const Icon(Icons.person_search, size: 20),
+                    filled: true,
+                    fillColor: Colors.white,
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.edit_note),
+                      onPressed: _openDailyReportDialog,
+                      tooltip: '작업일보 입력/수정',
+                    ),
+                  ),
+                ),
+              ),
+              if (_matchedItems.length > 1) ...[
+                const SizedBox(width: 8),
+                DropdownButton<int>(
+                  value: _selectedMatchIndex,
+                  items: List.generate(
+                    _matchedItems.length,
+                    (idx) => DropdownMenuItem(
+                      value: idx,
+                      child: Text('DLT-${_matchedItems[idx].dltNo}'),
+                    ),
+                  ),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setState(() => _selectedMatchIndex = val);
+                      _bindWorkItemToFields(_matchedItems[val]);
+                    }
+                  },
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: _miniField('업체명', _companyCtrl)),
+              const SizedBox(width: 6),
+              Expanded(child: _miniField('DLT번호', _dltNoCtrl)),
+              const SizedBox(width: 6),
+              Expanded(child: _miniField('공정명', _processCtrl)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(flex: 2, child: _miniField('위치', _locationCtrl)),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  controller: _summaryLineCtrl,
+                  style: const TextStyle(fontSize: 13),
+                  onChanged: (val) {
+                    if (_testEntries.isNotEmpty) {
+                      int targetIdx = _activeTestEntryIndex.clamp(0, _testEntries.length - 1);
+                      _testEntries[targetIdx].lineNameCtrl.text = val;
+                    }
+                    if (_logEntries.isNotEmpty) {
+                      int logIdx = _activeLogEntryIndex.clamp(0, _logEntries.length - 1);
+                      _logEntries[logIdx].lineNameCtrl.text = val;
+                    }
+                  },
+                  decoration: const InputDecoration(
+                    labelText: '기준 라인명(선택반영)',
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _buildLineSelectorBar(),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniField(String label, TextEditingController ctrl) {
+    return TextField(
+      controller: ctrl,
+      style: const TextStyle(fontSize: 13),
+      decoration: InputDecoration(
+        labelText: label,
+        filled: true,
+        fillColor: Colors.white,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      ),
+    );
+  }
+
+  Widget _buildWorkReportTab() {
+    final preview = _buildWorkReportText();
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('상세 라인명 (작업보고용 / 선택칩 연동)', style: TextStyle(fontWeight: FontWeight.bold)),
+              TextButton.icon(
+                onPressed: () {
+                  setState(() {
+                    final c = TextEditingController();
+                    c.addListener(() {
+                      if (mounted) setState(() {});
+                    });
+                    _workDetailLineCtrls.add(c);
+                  });
+                },
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('라인 추가'),
+              ),
+            ],
+          ),
+          ...List.generate(_workDetailLineCtrls.length, (i) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _workDetailLineCtrls[i],
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(labelText: '라인 ${i + 1}'),
+                    ),
+                  ),
+                  if (_workDetailLineCtrls.length > 1)
+                    IconButton(
+                      icon: const Icon(Icons.remove_circle_outline, color: Colors.red),
+                      onPressed: () {
+                        setState(() {
+                          final removedText = _workDetailLineCtrls[i].text.trim();
+                          _workDetailLineCtrls[i].dispose();
+                          _workDetailLineCtrls.removeAt(i);
+                          if (_summaryLineCtrl.text.trim() == removedText) {
+                            final remaining = _getAvailableLineCandidates();
+                            _summaryLineCtrl.text = remaining.isNotEmpty ? remaining.first : '';
+                          }
+                        });
+                      },
+                    ),
+                ],
+              ),
+            );
+          }),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _workContentCtrl,
+            maxLines: 3,
+            decoration: const InputDecoration(labelText: '작업내용 (직접 입력)'),
+          ),
+          const SizedBox(height: 16),
+          _buildPreviewAndCopyCard('작업보고', preview),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStartReportTab() {
+    final preview = _buildStartReportText();
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _testTypeCtrl,
+            decoration: const InputDecoration(labelText: '테스트 구분 (예: 자체 1차 Test)'),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '테스트 라인별 시작 정보 (${_testEntries.length}개 라인)',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1E3A8A)),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.blue.shade50,
+                  foregroundColor: const Color(0xFF1E3A8A),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                ),
+                onPressed: () => _addTestEntry(),
+                icon: const Icon(Icons.add_circle_outline, size: 18),
+                label: const Text('테스트 라인 추가', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...List.generate(_testEntries.length, (i) {
+            final entry = _testEntries[i];
+            final isActive = _activeTestEntryIndex == i;
+            double psiVal = ReportUtils.parseDouble(entry.startPsiCtrl.text);
+            String kgfConverted = ReportUtils.psiToKgf(ReportUtils.parseDouble(ReportUtils.truncate2(psiVal)));
+
+            return GestureDetector(
+              onTap: () => setState(() => _activeTestEntryIndex = i),
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: isActive ? Colors.blue.shade50.withOpacity(0.5) : Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isActive ? const Color(0xFF1E3A8A) : Colors.grey.shade300,
+                    width: isActive ? 1.5 : 1.0,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '테스트 라인 #${i + 1} ${isActive ? "(상단 칩 선택 대상)" : ""}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: isActive ? const Color(0xFF1E3A8A) : Colors.grey.shade700,
+                          ),
+                        ),
+                        if (_testEntries.length > 1)
+                          InkWell(
+                            onTap: () => _removeTestEntry(i),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.delete_outline, size: 16, color: Colors.red),
+                                  Text('삭제', style: TextStyle(fontSize: 12, color: Colors.red)),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: entry.lineNameCtrl,
+                      onTap: () => setState(() => _activeTestEntryIndex = i),
+                      decoration: const InputDecoration(
+                        labelText: '라 인 명',
+                        filled: true,
+                        fillColor: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: entry.startPsiCtrl,
+                            onTap: () => setState(() => _activeTestEntryIndex = i),
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: '시작 압력 (psi)',
+                              suffixText: 'psi',
+                              filled: true,
+                              fillColor: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade200,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              '변환: ${kgfConverted}kgf/cm2',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(backgroundColor: Colors.white),
+                            icon: const Icon(Icons.calendar_today, size: 15),
+                            label: Text(
+                              DateFormat('yy년 MM월 dd일').format(entry.startDate),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            onPressed: () async {
+                              setState(() => _activeTestEntryIndex = i);
+                              final picked = await showDatePicker(
+                                context: context,
+                                initialDate: entry.startDate,
+                                firstDate: DateTime(2024),
+                                lastDate: DateTime(2030),
+                              );
+                              if (picked != null) setState(() => entry.startDate = picked);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: entry.startHourCtrl,
+                            onTap: () => setState(() => _activeTestEntryIndex = i),
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '시(HH)',
+                              filled: true,
+                              fillColor: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: entry.startMinCtrl,
+                            onTap: () => setState(() => _activeTestEntryIndex = i),
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '분(mm)',
+                              filled: true,
+                              fillColor: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: entry.durationMinCtrl,
+                      onTap: () => setState(() => _activeTestEntryIndex = i),
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: '검사 시간 (분 단위 수동입력)',
+                        suffixText: '분',
+                        filled: true,
+                        fillColor: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),

@@ -86,7 +86,7 @@ class KmaWeatherService {
 
   static final Map<String, Map<int, double>> _dailyHourlyCache = {};
 
- static Future> fetchHourlyTemperatures(SiteLocationInfo site, DateTime date) async {
+  static Future> fetchHourlyTemperatures(SiteLocationInfo site, DateTime date) async {
     final dateStr = DateFormat('yyyy-MM-dd').format(date);
     final cacheKey = '${site.name}_$dateStr';
 

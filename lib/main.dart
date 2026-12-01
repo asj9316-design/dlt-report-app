@@ -196,6 +196,51 @@ class DailyReportParser {
   }
 }
 
+/// 시작보고 & 종료보고 공통 라인별 테스트 데이터 모델
+class LeakTestLineEntry {
+  TextEditingController lineNameCtrl;
+  TextEditingController startPsiCtrl;
+  DateTime startDate;
+  TextEditingController startHourCtrl;
+  TextEditingController startMinCtrl;
+  TextEditingController durationMinCtrl;
+
+  TextEditingController endPsiCtrl;
+  String result;
+
+  LeakTestLineEntry({
+    String lineName = '',
+    String startPsi = '',
+    DateTime? date,
+    String startHour = '',
+    String startMin = '',
+    String durationMin = '30',
+    String endPsi = '',
+    this.result = 'PASS',
+  })  : lineNameCtrl = TextEditingController(text: lineName),
+        startPsiCtrl = TextEditingController(text: startPsi),
+        startDate = date ?? DateTime.now(),
+        startHourCtrl = TextEditingController(text: startHour),
+        startMinCtrl = TextEditingController(text: startMin),
+        durationMinCtrl = TextEditingController(text: durationMin),
+        endPsiCtrl = TextEditingController(text: endPsi);
+
+  DateTime getStartDateTime() {
+    int h = int.tryParse(startHourCtrl.text.trim()) ?? 0;
+    int m = int.tryParse(startMinCtrl.text.trim()) ?? 0;
+    return DateTime(startDate.year, startDate.month, startDate.day, h, m);
+  }
+
+  void dispose() {
+    lineNameCtrl.dispose();
+    startPsiCtrl.dispose();
+    startHourCtrl.dispose();
+    startMinCtrl.dispose();
+    durationMinCtrl.dispose();
+    endPsiCtrl.dispose();
+  }
+}
+
 class PressureLogRow {
   TextEditingController timeCtrl;
   TextEditingController pressureCtrl;
@@ -226,7 +271,6 @@ class ReportHomeScreen extends StatefulWidget {
 class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
 
-  // 기본 내부저장소 지정 폴더 경로
   String _saveFolderPath = '/storage/emulated/0/Documents/DLT_보고서';
 
   String _rawDailyReport = '';
@@ -235,27 +279,25 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
   List<DailyWorkItem> _matchedItems = [];
   int _selectedMatchIndex = 0;
 
+  // 공통 헤더 컨트롤러
   final TextEditingController _companyCtrl = TextEditingController(text: '중원');
   final TextEditingController _dltNoCtrl = TextEditingController(text: '223');
   final TextEditingController _locationCtrl = TextEditingController(text: 'CUB 1F X19 Y05');
   final TextEditingController _processCtrl = TextEditingController(text: 'PCW');
   final TextEditingController _summaryLineCtrl = TextEditingController(text: "PCW20'R-2D");
 
+  // [탭 1] 작업보고 상세 라인 목록
   List<TextEditingController> _workDetailLineCtrls = [];
   final TextEditingController _workContentCtrl = TextEditingController(
     text: '중원 관리자 오늘 13:00 자체 Test 진행 요청. 관리자님 직접 통화 요망.',
   );
 
+  // [탭 2 & 3] 시작보고 & 종료보고 공통 테스트 구분 및 다중 라인 리스트
   final TextEditingController _testTypeCtrl = TextEditingController(text: '자체 1차 Test');
-  final TextEditingController _startPsiCtrl = TextEditingController(text: '134.71');
-  DateTime _startDate = DateTime.now();
-  final TextEditingController _startHourCtrl = TextEditingController(text: '13');
-  final TextEditingController _startMinCtrl = TextEditingController(text: '40');
-  final TextEditingController _durationMinCtrl = TextEditingController(text: '30');
+  List<LeakTestLineEntry> _testEntries = [];
+  int _activeTestEntryIndex = 0;
 
-  final TextEditingController _endPsiCtrl = TextEditingController(text: '134.83');
-  String _testResult = 'PASS';
-
+  // [탭 4] 로그데이터보고 컨트롤러
   final TextEditingController _ptNoCtrl = TextEditingController(text: '05');
   final TextEditingController _priorLogPasteCtrl = TextEditingController();
   final TextEditingController _commentCtrl = TextEditingController(text: '안정화 중');
@@ -273,6 +315,14 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
     _initDefaultLines(["PCW20'R-2D", "PCW20’R-2C", "PCW20’R-2F"]);
+    _addTestEntry(
+      lineName: "PCW20'R-2D",
+      startPsi: '134.71',
+      startHour: '13',
+      startMin: '40',
+      durationMin: '30',
+      endPsi: '134.83',
+    );
     _loadSavedPreferences();
 
     for (var ctrl in [
@@ -283,11 +333,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
       _summaryLineCtrl,
       _workContentCtrl,
       _testTypeCtrl,
-      _startPsiCtrl,
-      _startHourCtrl,
-      _startMinCtrl,
-      _durationMinCtrl,
-      _endPsiCtrl,
       _ptNoCtrl,
       _commentCtrl,
     ]) {
@@ -295,6 +340,209 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         if (mounted) setState(() {});
       });
     }
+  }
+
+  /// 앱의 모든 입력 변수 초기화 실행 함수
+  Future<void> _resetAllVariables({bool clearDailyReport = false}) async {
+    final now = DateTime.now();
+    final curHour = now.hour.toString().padLeft(2, '0');
+    final curMin = now.minute.toString().padLeft(2, '0');
+
+    if (clearDailyReport) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('daily_report_raw');
+    }
+
+    if (!mounted) return;
+    setState(() {
+      if (clearDailyReport) {
+        _rawDailyReport = '';
+        _parsedWorkItems = [];
+      }
+
+      // 1. 공통 헤더 초기화
+      _managerSearchCtrl.clear();
+      _matchedItems = [];
+      _selectedMatchIndex = 0;
+      _companyCtrl.clear();
+      _dltNoCtrl.clear();
+      _locationCtrl.clear();
+      _processCtrl.clear();
+      _summaryLineCtrl.clear();
+
+      // 2. 작업보고 초기화
+      _initDefaultLines(['']);
+      _workContentCtrl.clear();
+
+      // 3. 시작/종료보고 다중 테스트 블록 초기화 (1개 빈 블록 + 현재 시각 세팅)
+      for (var e in _testEntries) {
+        e.dispose();
+      }
+      _testEntries = [];
+      _testTypeCtrl.text = '자체 1차 Test';
+
+      final initialEntry = LeakTestLineEntry(
+        lineName: '',
+        startPsi: '',
+        date: now,
+        startHour: curHour,
+        startMin: curMin,
+        durationMin: '30',
+        endPsi: '',
+        result: 'PASS',
+      );
+      _attachEntryListeners(initialEntry);
+      _testEntries.add(initialEntry);
+      _activeTestEntryIndex = 0;
+
+      // 4. 로그보고 초기화
+      _ptNoCtrl.clear();
+      _priorLogPasteCtrl.clear();
+      _commentCtrl.clear();
+      _pressureLogs = [
+        PressureLogRow(time: '$curHour:$curMin', pressure: '', note: ''),
+      ];
+      _tempLogs = [
+        TempLogRow(time: '$curHour:$curMin', temp: ''),
+      ];
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          clearDailyReport
+              ? '모든 입력값과 작업일보 데이터가 초기화되었습니다.'
+              : '모든 입력 변수가 초기화되었습니다. (작업일보 및 저장폴더 유지)',
+        ),
+        backgroundColor: const Color(0xFF1E3A8A),
+      ),
+    );
+  }
+
+  /// 초기화 확인 다이얼로그
+  void _showResetConfirmDialog() {
+    bool alsoClearDailyReport = false;
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.refresh, color: Color(0xFF1E3A8A)),
+              SizedBox(width: 8),
+              Text('입력 변수 초기화', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '현재 작성 중인 업체명, DLT번호, 라인명, 압력, 시간 및 로그 입력값을 모두 초기화하시겠습니까?\n(지정된 저장 폴더 경로는 유지됩니다.)',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
+                title: const Text('등록된 당일 작업일보도 함께 삭제', style: TextStyle(fontSize: 13)),
+                value: alsoClearDailyReport,
+                onChanged: (val) {
+                  setDialogState(() {
+                    alsoClearDailyReport = val ?? false;
+                  });
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('취소'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red.shade700,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _resetAllVariables(clearDailyReport: alsoClearDailyReport);
+              },
+              child: const Text('초기화 실행'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _attachEntryListeners(LeakTestLineEntry entry) {
+    for (var c in [
+      entry.lineNameCtrl,
+      entry.startPsiCtrl,
+      entry.startHourCtrl,
+      entry.startMinCtrl,
+      entry.durationMinCtrl,
+      entry.endPsiCtrl,
+    ]) {
+      c.addListener(() {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  void _addTestEntry({
+    String? lineName,
+    String? startPsi,
+    String? startHour,
+    String? startMin,
+    String? durationMin,
+    String? endPsi,
+  }) {
+    String defaultName = lineName ?? '';
+    if (defaultName.isEmpty) {
+      final candidates = _getAvailableLineCandidates();
+      final unused = candidates.where((c) => !_testEntries.any((e) => e.lineNameCtrl.text.trim() == c)).toList();
+      if (unused.isNotEmpty) {
+        defaultName = unused.first;
+      } else if (candidates.isNotEmpty) {
+        defaultName = candidates.first;
+      }
+    }
+
+    final prev = _testEntries.isNotEmpty ? _testEntries.last : null;
+    final now = DateTime.now();
+    final entry = LeakTestLineEntry(
+      lineName: defaultName,
+      startPsi: startPsi ?? prev?.startPsiCtrl.text ?? '',
+      date: prev?.startDate ?? now,
+      startHour: startHour ?? prev?.startHourCtrl.text ?? now.hour.toString().padLeft(2, '0'),
+      startMin: startMin ?? prev?.startMinCtrl.text ?? now.minute.toString().padLeft(2, '0'),
+      durationMin: durationMin ?? prev?.durationMinCtrl.text ?? '30',
+      endPsi: endPsi ?? prev?.endPsiCtrl.text ?? '',
+    );
+    _attachEntryListeners(entry);
+
+    setState(() {
+      _testEntries.add(entry);
+      _activeTestEntryIndex = _testEntries.length - 1;
+      if (defaultName.isNotEmpty) {
+        _summaryLineCtrl.text = defaultName;
+      }
+    });
+  }
+
+  void _removeTestEntry(int index) {
+    if (_testEntries.length <= 1) return;
+    setState(() {
+      _testEntries[index].dispose();
+      _testEntries.removeAt(index);
+      if (_activeTestEntryIndex >= _testEntries.length) {
+        _activeTestEntryIndex = _testEntries.length - 1;
+      }
+    });
   }
 
   void _initDefaultLines(List<String> lines) {
@@ -328,9 +576,17 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         }
       }
       if (selectImmediately) {
-        _summaryLineCtrl.text = trimmed;
+        _applySelectedLineToActiveTarget(trimmed);
       }
     });
+  }
+
+  void _applySelectedLineToActiveTarget(String lineName) {
+    _summaryLineCtrl.text = lineName;
+    if (_testEntries.isNotEmpty) {
+      int targetIdx = _activeTestEntryIndex.clamp(0, _testEntries.length - 1);
+      _testEntries[targetIdx].lineNameCtrl.text = lineName;
+    }
   }
 
   void _removeLineName(String targetLine) {
@@ -413,7 +669,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     });
   }
 
-  /// 내부저장소 지정 폴더 설정 다이얼로그
   void _openFolderConfigDialog() {
     final folderCtrl = TextEditingController(text: _saveFolderPath);
     showDialog(
@@ -565,8 +820,16 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
       _summaryLineCtrl.text = item.summaryLine;
 
       _initDefaultLines(item.detailLines.isNotEmpty ? item.detailLines : ['']);
+
+      if (_testEntries.isNotEmpty) {
+        _testEntries.first.lineNameCtrl.text = item.summaryLine;
+      }
     });
   }
+
+  // ==========================================
+  // 보고서 4종 텍스트 생성기
+  // ==========================================
 
   String _buildWorkReportText() {
     final validLines = _workDetailLineCtrls
@@ -592,56 +855,70 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         '작업내용 : ${_workContentCtrl.text.trim()}';
   }
 
-  DateTime _getStartDateTime() {
-    int h = int.tryParse(_startHourCtrl.text.trim()) ?? 0;
-    int m = int.tryParse(_startMinCtrl.text.trim()) ?? 0;
-    return DateTime(_startDate.year, _startDate.month, _startDate.day, h, m);
-  }
-
   String _buildStartReportText() {
-    double startPsiRaw = ReportUtils.parseDouble(_startPsiCtrl.text);
-    String startPsiStr = ReportUtils.truncate2(startPsiRaw);
-    String startKgfStr = ReportUtils.psiToKgf(ReportUtils.parseDouble(startPsiStr));
+    List<String> blocks = [];
+    for (var entry in _testEntries) {
+      double startPsiRaw = ReportUtils.parseDouble(entry.startPsiCtrl.text);
+      String startPsiStr = ReportUtils.truncate2(startPsiRaw);
+      String startKgfStr = ReportUtils.psiToKgf(ReportUtils.parseDouble(startPsiStr));
 
-    DateTime startDt = _getStartDateTime();
-    String startDtStr = ReportUtils.formatKoreanDateTime(startDt);
-    String durStr = _durationMinCtrl.text.trim();
+      DateTime startDt = entry.getStartDateTime();
+      String startDtStr = ReportUtils.formatKoreanDateTime(startDt);
+      String durStr = entry.durationMinCtrl.text.trim();
+
+      blocks.add(
+        '라 \u2006인 \u2006명 \u2006: ${entry.lineNameCtrl.text.trim()}\n'
+        '시작 압력 : ${startKgfStr}kgf/cm2 (${startPsiStr}psi)\n'
+        '시작 시간 : $startDtStr\n'
+        '검사 시간 : ${durStr}분',
+      );
+    }
 
     return 'DLT Leak Test (${_testTypeCtrl.text.trim()})\n'
         '\n'
         '        -시작 보고-\n'
         '\n'
-        '공 정 명 : ${_processCtrl.text.trim()}\n'
+        '공정명 : ${_processCtrl.text.trim()}\n'
         '\n'
         '위    치 : ${_locationCtrl.text.trim()}\n'
         '\n'
         'DLT-${_dltNoCtrl.text.trim()}\n'
         '\n'
-        '라 인 명 : ${_summaryLineCtrl.text.trim()}\n'
-        '시작 압력 : ${startKgfStr}kgf/cm2 (${startPsiStr}psi)\n'
-        '시작 시간 : $startDtStr\n'
-        '검사 시간 : ${durStr}분';
+        '${blocks.join('\n\n')}';
   }
 
   String _buildEndReportText() {
-    double startPsiVal = double.parse(ReportUtils.truncate2(ReportUtils.parseDouble(_startPsiCtrl.text)));
-    double startKgfVal = double.parse(ReportUtils.psiToKgf(startPsiVal));
+    List<String> blocks = [];
+    for (var entry in _testEntries) {
+      double startPsiVal = double.parse(ReportUtils.truncate2(ReportUtils.parseDouble(entry.startPsiCtrl.text)));
+      double startKgfVal = double.parse(ReportUtils.psiToKgf(startPsiVal));
 
-    double endPsiVal = double.parse(ReportUtils.truncate2(ReportUtils.parseDouble(_endPsiCtrl.text)));
-    double endKgfVal = double.parse(ReportUtils.psiToKgf(endPsiVal));
+      double endPsiVal = double.parse(ReportUtils.truncate2(ReportUtils.parseDouble(entry.endPsiCtrl.text)));
+      double endKgfVal = double.parse(ReportUtils.psiToKgf(endPsiVal));
 
-    double diffPsi = double.parse((endPsiVal - startPsiVal).toStringAsFixed(4));
-    double diffKgf = double.parse((endKgfVal - startKgfVal).toStringAsFixed(4));
+      double diffPsi = double.parse((endPsiVal - startPsiVal).toStringAsFixed(4));
+      double diffKgf = double.parse((endKgfVal - startKgfVal).toStringAsFixed(4));
 
-    String diffPsiSign = diffPsi >= 0 ? '+' : '-';
-    String diffPsiStr = '$diffPsiSign${ReportUtils.truncate2(diffPsi.abs())}';
+      String diffPsiSign = diffPsi >= 0 ? '+' : '-';
+      String diffPsiStr = '$diffPsiSign${ReportUtils.truncate2(diffPsi.abs())}';
 
-    String diffKgfSign = diffKgf < 0 ? '-' : '';
-    String diffKgfStr = '$diffKgfSign${ReportUtils.truncate2(diffKgf.abs())}';
+      String diffKgfSign = diffKgf < 0 ? '-' : '';
+      String diffKgfStr = '$diffKgfSign${ReportUtils.truncate2(diffKgf.abs())}';
 
-    DateTime startDt = _getStartDateTime();
-    int durMin = int.tryParse(_durationMinCtrl.text.trim()) ?? 0;
-    DateTime endDt = startDt.add(Duration(minutes: durMin));
+      DateTime startDt = entry.getStartDateTime();
+      int durMin = int.tryParse(entry.durationMinCtrl.text.trim()) ?? 0;
+      DateTime endDt = startDt.add(Duration(minutes: durMin));
+
+      blocks.add(
+        '라 \u2006인 \u2006명 \u2006: ${entry.lineNameCtrl.text.trim()} (${entry.result})\n'
+        '시작 압력 : ${startKgfVal.toStringAsFixed(2)}kgf/cm2 (${startPsiVal.toStringAsFixed(2)}psi)\n'
+        '종료 압력 : ${endKgfVal.toStringAsFixed(2)}kgf/cm2 (${endPsiVal.toStringAsFixed(2)}psi)\n'
+        '압력 변화 : ${diffKgfStr}kgf/cm2 (${diffPsiStr}psi)\n'
+        '시작 시간 : ${ReportUtils.formatKoreanDateTime(startDt)}\n'
+        '종료 시간 : ${ReportUtils.formatKoreanDateTime(endDt)}\n'
+        '검사 시간 : ${durMin}분',
+      );
+    }
 
     return 'DLT Leak Test (${_testTypeCtrl.text.trim()})\n'
         '\n'
@@ -653,13 +930,7 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
         '\n'
         'DLT-${_dltNoCtrl.text.trim()}\n'
         '\n'
-        '라 인 명 : ${_summaryLineCtrl.text.trim()} ($_testResult)\n'
-        '시작 압력 : ${startKgfVal.toStringAsFixed(2)}kgf/cm2 (${startPsiVal.toStringAsFixed(2)}psi)\n'
-        '종료 압력 : ${endKgfVal.toStringAsFixed(2)}kgf/cm2 (${endPsiVal.toStringAsFixed(2)}psi)\n'
-        '압력 변화 : ${diffKgfStr}kgf/cm2 (${diffPsiStr}psi)\n'
-        '시작 시간 : ${ReportUtils.formatKoreanDateTime(startDt)}\n'
-        '종료 시간 : ${ReportUtils.formatKoreanDateTime(endDt)}\n'
-        '검사 시간 : ${durMin}분';
+        '${blocks.join('\n\n')}';
   }
 
   String _buildLogReportText() {
@@ -799,7 +1070,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
     return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
   }
 
-  /// 지정 폴더에 자동 생성 및 저장 + 클립보드 자동 복사 실행
   Future<void> _saveAndCopyReport(String reportType, String content) async {
     await Clipboard.setData(ClipboardData(text: content));
 
@@ -847,6 +1117,11 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
             icon: const Icon(Icons.folder_open, color: Colors.lightGreenAccent),
             tooltip: '저장 폴더 설정',
             onPressed: _openFolderConfigDialog,
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh, color: Colors.amberAccent),
+            tooltip: '입력 변수 초기화',
+            onPressed: _showResetConfirmDialog,
           ),
         ],
         bottom: TabBar(
@@ -922,7 +1197,7 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 onSelected: (selected) {
                   setState(() {
-                    _summaryLineCtrl.text = lineName;
+                    _applySelectedLineToActiveTarget(lineName);
                   });
                 },
               ),
@@ -1008,7 +1283,25 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
             children: [
               Expanded(flex: 2, child: _miniField('위치', _locationCtrl)),
               const SizedBox(width: 6),
-              Expanded(flex: 2, child: _miniField('테스트 라인명(시작/종료/로그)', _summaryLineCtrl)),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  controller: _summaryLineCtrl,
+                  style: const TextStyle(fontSize: 13),
+                  onChanged: (val) {
+                    if (_testEntries.isNotEmpty) {
+                      int targetIdx = _activeTestEntryIndex.clamp(0, _testEntries.length - 1);
+                      _testEntries[targetIdx].lineNameCtrl.text = val;
+                    }
+                  },
+                  decoration: const InputDecoration(
+                    labelText: '기준 라인명(로그/선택반영)',
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 6),
@@ -1103,8 +1396,6 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
 
   Widget _buildStartReportTab() {
     final preview = _buildStartReportText();
-    double psiVal = ReportUtils.parseDouble(_startPsiCtrl.text);
-    String kgfConverted = ReportUtils.psiToKgf(ReportUtils.parseDouble(ReportUtils.truncate2(psiVal)));
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(12),
@@ -1115,86 +1406,191 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
             controller: _testTypeCtrl,
             decoration: const InputDecoration(labelText: '테스트 구분 (예: 자체 1차 Test)'),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  controller: _startPsiCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: '시작 압력 (psi 직접입력)',
-                    suffixText: 'psi',
-                  ),
-                ),
+              Text(
+                '테스트 라인별 시작 정보 (${_testEntries.length}개 라인)',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1E3A8A)),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 2,
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade200,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    '자동변환: ${kgfConverted}kgf/cm2',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                  ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.blue.shade50,
+                  foregroundColor: const Color(0xFF1E3A8A),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 ),
+                onPressed: () => _addTestEntry(),
+                icon: const Icon(Icons.add_circle_outline, size: 18),
+                label: const Text('테스트 라인 추가', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.calendar_today, size: 16),
-                  label: Text(DateFormat('yy년 MM월 dd일').format(_startDate)),
-                  onPressed: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: _startDate,
-                      firstDate: DateTime(2024),
-                      lastDate: DateTime(2030),
-                    );
-                    if (picked != null) setState(() => _startDate = picked);
-                  },
+          const SizedBox(height: 8),
+          ...List.generate(_testEntries.length, (i) {
+            final entry = _testEntries[i];
+            final isActive = _activeTestEntryIndex == i;
+            double psiVal = ReportUtils.parseDouble(entry.startPsiCtrl.text);
+            String kgfConverted = ReportUtils.psiToKgf(ReportUtils.parseDouble(ReportUtils.truncate2(psiVal)));
+
+            return GestureDetector(
+              onTap: () => setState(() => _activeTestEntryIndex = i),
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: isActive ? Colors.blue.shade50.withOpacity(0.5) : Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isActive ? const Color(0xFF1E3A8A) : Colors.grey.shade300,
+                    width: isActive ? 1.5 : 1.0,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '테스트 라인 #${i + 1} ${isActive ? "(상단 칩 선택 대상)" : ""}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: isActive ? const Color(0xFF1E3A8A) : Colors.grey.shade700,
+                          ),
+                        ),
+                        if (_testEntries.length > 1)
+                          InkWell(
+                            onTap: () => _removeTestEntry(i),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.delete_outline, size: 16, color: Colors.red),
+                                  Text('삭제', style: TextStyle(fontSize: 12, color: Colors.red)),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: entry.lineNameCtrl,
+                      onTap: () => setState(() => _activeTestEntryIndex = i),
+                      decoration: const InputDecoration(
+                        labelText: '라 인 명',
+                        filled: true,
+                        fillColor: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: entry.startPsiCtrl,
+                            onTap: () => setState(() => _activeTestEntryIndex = i),
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: '시작 압력 (psi)',
+                              suffixText: 'psi',
+                              filled: true,
+                              fillColor: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade200,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              '변환: ${kgfConverted}kgf/cm2',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(backgroundColor: Colors.white),
+                            icon: const Icon(Icons.calendar_today, size: 15),
+                            label: Text(
+                              DateFormat('yy년 MM월 dd일').format(entry.startDate),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            onPressed: () async {
+                              setState(() => _activeTestEntryIndex = i);
+                              final picked = await showDatePicker(
+                                context: context,
+                                initialDate: entry.startDate,
+                                firstDate: DateTime(2024),
+                                lastDate: DateTime(2030),
+                              );
+                              if (picked != null) setState(() => entry.startDate = picked);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: entry.startHourCtrl,
+                            onTap: () => setState(() => _activeTestEntryIndex = i),
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '시(HH)',
+                              filled: true,
+                              fillColor: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: entry.startMinCtrl,
+                            onTap: () => setState(() => _activeTestEntryIndex = i),
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '분(mm)',
+                              filled: true,
+                              fillColor: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: entry.durationMinCtrl,
+                      onTap: () => setState(() => _activeTestEntryIndex = i),
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: '검사 시간 (분 단위 수동입력)',
+                        suffixText: '분',
+                        filled: true,
+                        fillColor: Colors.white,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 6),
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  controller: _startHourCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: '시(HH)'),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  controller: _startMinCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: '분(mm)'),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _durationMinCtrl,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: '검사 시간 (분 단위 수동입력)',
-              suffixText: '분',
-            ),
-          ),
-          const SizedBox(height: 16),
+            );
+          }),
+          const SizedBox(height: 8),
           _buildPreviewAndCopyCard('시작보고', preview),
         ],
       ),
@@ -1203,67 +1599,133 @@ class _ReportHomeScreenState extends State<ReportHomeScreen> with SingleTickerPr
 
   Widget _buildEndReportTab() {
     final preview = _buildEndReportText();
-    double endPsiVal = ReportUtils.parseDouble(_endPsiCtrl.text);
-    String endKgfConverted = ReportUtils.psiToKgf(ReportUtils.parseDouble(ReportUtils.truncate2(endPsiVal)));
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            '※ 공정명, 위치, DLT번호, 라인명, 시작압력, 시작시간, 검사시간은 시작보고에서 자동 연동됩니다.',
-            style: TextStyle(fontSize: 12, color: Colors.blueGrey),
-          ),
-          const SizedBox(height: 10),
           Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Expanded(
-                flex: 3,
-                child: TextField(
-                  controller: _endPsiCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: '종료 압력 (psi 수동입력)',
-                    suffixText: 'psi',
-                  ),
+                child: Text(
+                  '※ 시작보고의 ${_testEntries.length}개 라인(시작압력/시간/검사시간)과 자동 연동됩니다.',
+                  style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 2,
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade200,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    '자동변환: ${endKgfConverted}kgf/cm2',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                  ),
-                ),
+              TextButton.icon(
+                onPressed: () => _addTestEntry(),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('라인 추가'),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              const Text('판정 결과:  ', style: TextStyle(fontWeight: FontWeight.bold)),
-              ChoiceChip(
-                label: const Text('PASS'),
-                selected: _testResult == 'PASS',
-                onSelected: (_) => setState(() => _testResult = 'PASS'),
+          const SizedBox(height: 8),
+          ...List.generate(_testEntries.length, (i) {
+            final entry = _testEntries[i];
+            final isActive = _activeTestEntryIndex == i;
+            double endPsiVal = ReportUtils.parseDouble(entry.endPsiCtrl.text);
+            String endKgfConverted = ReportUtils.psiToKgf(ReportUtils.parseDouble(ReportUtils.truncate2(endPsiVal)));
+
+            return GestureDetector(
+              onTap: () => setState(() => _activeTestEntryIndex = i),
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: isActive ? Colors.blue.shade50.withOpacity(0.5) : Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isActive ? const Color(0xFF1E3A8A) : Colors.grey.shade300,
+                    width: isActive ? 1.5 : 1.0,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '종료 라인 #${i + 1} : ${entry.lineNameCtrl.text.trim()}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF1E3A8A),
+                          ),
+                        ),
+                        if (_testEntries.length > 1)
+                          InkWell(
+                            onTap: () => _removeTestEntry(i),
+                            child: const Text('삭제', style: TextStyle(fontSize: 12, color: Colors.red)),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '시작: ${ReportUtils.truncate2(ReportUtils.parseDouble(entry.startPsiCtrl.text))}psi  |  ${entry.startHourCtrl.text}:${entry.startMinCtrl.text.padLeft(2, '0')} (${entry.durationMinCtrl.text}분)',
+                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: entry.endPsiCtrl,
+                            onTap: () => setState(() => _activeTestEntryIndex = i),
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: '종료 압력 (psi 수동입력)',
+                              suffixText: 'psi',
+                              filled: true,
+                              fillColor: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade200,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              '변환: ${endKgfConverted}kgf/cm2',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        const Text('판정 결과:  ', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                        ChoiceChip(
+                          label: const Text('PASS'),
+                          selected: entry.result == 'PASS',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => setState(() => entry.result = 'PASS'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: const Text('FAIL'),
+                          selected: entry.result == 'FAIL',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => setState(() => entry.result = 'FAIL'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: const Text('FAIL'),
-                selected: _testResult == 'FAIL',
-                onSelected: (_) => setState(() => _testResult = 'FAIL'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
+            );
+          }),
+          const SizedBox(height: 8),
           _buildPreviewAndCopyCard('종료보고', preview),
         ],
       ),
